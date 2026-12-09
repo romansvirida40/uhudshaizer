@@ -1,0 +1,198 @@
+#include "Analyzer.h"
+
+namespace uhud
+{
+    static constexpr int kRingSize = 16384;
+
+    Analyzer::Analyzer()
+    {
+        for (int s = 0; s < NumSources; ++s)
+        {
+            fifos[(size_t) s] = std::make_unique<SampleFifo> (1 << 16);
+            ring[(size_t) s].assign (kRingSize, 0.0f);
+            display[(size_t) s].assign (kDisplayPoints, -120.0f);
+            peakHold[(size_t) s].assign (kDisplayPoints, -120.0f);
+            rawDb[(size_t) s].assign (kDisplayPoints, -120.0f);
+            avgPower[(size_t) s].assign (kDisplayPoints, 0.0);
+            pending[(size_t) s].assign (1 << 16, 0.0f);
+        }
+        startTimerHz (30);
+    }
+
+    Analyzer::~Analyzer() { stopTimer(); }
+
+    void Analyzer::prepare (double fs) { sampleRate = fs; }
+
+    float Analyzer::pointToFrequency (int index) noexcept
+    {
+        return kMinHz * std::pow (kMaxHz / kMinHz, (float) index / (float) (kDisplayPoints - 1));
+    }
+
+    float Analyzer::frequencyToPoint (float hz) noexcept
+    {
+        return std::log (juce::jmax (kMinHz, hz) / kMinHz) / std::log (kMaxHz / kMinHz) * (float) (kDisplayPoints - 1);
+    }
+
+    void Analyzer::pushSamples (Source s, const float* const* ch, int numChannels, int numSamples) noexcept
+    {
+        if (numChannels <= 0 || numSamples <= 0) return;
+        // mono sum in chunks (stack buffer, no allocation)
+        float buf[256];
+        for (int start = 0; start < numSamples; start += 256)
+        {
+            const int n = juce::jmin (256, numSamples - start);
+            for (int i = 0; i < n; ++i)
+            {
+                float sum = 0.0f;
+                for (int c = 0; c < numChannels; ++c) sum += ch[c][start + i];
+                buf[i] = sum / (float) numChannels;
+            }
+            fifos[(size_t) s]->push (buf, n);
+        }
+    }
+
+    void Analyzer::startAveraging()
+    {
+        for (auto& a : avgPower) std::fill (a.begin(), a.end(), 0.0);
+        averageFrames.fill (0);
+        averaging = true;
+    }
+
+    void Analyzer::stopAveraging() { averaging = false; }
+
+    std::vector<float> Analyzer::getAverage (Source s) const
+    {
+        std::vector<float> out ((size_t) kDisplayPoints, -120.0f);
+        const int frames = averageFrames[(size_t) s];
+        if (frames == 0) return out;
+        for (int i = 0; i < kDisplayPoints; ++i)
+            out[(size_t) i] = (float) (10.0 * std::log10 (juce::jmax (1.0e-14, avgPower[(size_t) s][(size_t) i] / frames)));
+        return out;
+    }
+
+    std::vector<Analyzer::Peak> Analyzer::findPeaks (Source s, int maxPeaks) const
+    {
+        std::vector<Peak> peaks;
+        const auto& d = display[(size_t) s];
+        const int w = 6;
+        for (int i = w; i < kDisplayPoints - w; ++i)
+        {
+            const float v = d[(size_t) i];
+            if (v < -70.0f) continue;
+            bool isMax = true;
+            float neighbourMin = v;
+            for (int j = i - w; j <= i + w && isMax; ++j)
+            {
+                if (j != i && d[(size_t) j] > v) isMax = false;
+                neighbourMin = juce::jmin (neighbourMin, d[(size_t) j]);
+            }
+            const float f = pointToFrequency (i);
+            if (isMax && v - neighbourMin > 6.0f && f >= 20.0f && f <= 20000.0f)
+                peaks.push_back ({ f, v });
+        }
+        std::sort (peaks.begin(), peaks.end(), [] (auto& a, auto& b) { return a.db > b.db; });
+        if ((int) peaks.size() > maxPeaks) peaks.resize ((size_t) maxPeaks);
+        return peaks;
+    }
+
+    void Analyzer::computeSource (int s)
+    {
+        const int N = 1 << fftOrder;
+        auto& r = ring[(size_t) s];
+
+        // last N samples from the ring
+        for (int n = 0; n < N; ++n)
+            fftData[(size_t) n] = r[(size_t) ((ringPos[(size_t) s] - N + n + kRingSize * 2) % kRingSize)] * window[(size_t) n];
+        std::fill (fftData.begin() + N, fftData.end(), 0.0f);
+        fft->performFrequencyOnlyForwardTransform (fftData.data(), true);
+
+        const float norm = 2.0f / ((float) N * 0.5f);   // Hann coherent gain 0.5
+        const float binHz = (float) sampleRate / (float) N;
+        const int numBins = N / 2;
+
+        static constexpr float speeds[] { 0.04f, 0.1f, 0.25f, 0.5f, 0.85f };
+        const float attack = speeds[juce::jlimit (0, 4, settings.speed)];
+
+        for (int i = 0; i < kDisplayPoints; ++i)
+        {
+            const float f0 = pointToFrequency (i);
+            const float f1 = pointToFrequency (juce::jmin (kDisplayPoints - 1, i + 1));
+            const float binA = f0 / binHz, binB = f1 / binHz;
+
+            float mag;
+            if (binB - binA < 1.0f)
+            {
+                // interpolate between bins
+                const int b = juce::jlimit (0, numBins - 1, (int) binA);
+                const float frac = juce::jlimit (0.0f, 1.0f, binA - (float) b);
+                mag = fftData[(size_t) b] * (1.0f - frac) + fftData[(size_t) juce::jmin (numBins, b + 1)] * frac;
+            }
+            else
+            {
+                // max over the covered bins
+                mag = 0.0f;
+                for (int b = (int) binA; b <= juce::jmin (numBins, (int) binB); ++b)
+                    mag = juce::jmax (mag, fftData[(size_t) b]);
+            }
+
+            const float db = juce::Decibels::gainToDecibels (mag * norm, -140.0f);
+            rawDb[(size_t) s][(size_t) i] = db;
+
+            if (averaging)
+                avgPower[(size_t) s][(size_t) i] += std::pow (10.0, db / 10.0);
+
+            if (! settings.enabled || settings.freeze)
+                continue;
+
+            const float tilted = db + settings.tiltDbPerOct * std::log2 (f0 / 1000.0f);
+            auto& v = display[(size_t) s][(size_t) i];
+            v += (tilted > v ? juce::jmin (1.0f, attack * 2.0f) : attack) * (tilted - v);
+            auto& ph = peakHold[(size_t) s][(size_t) i];
+            ph = juce::jmax (v, ph - 0.6f);
+        }
+    }
+
+    void Analyzer::timerCallback()
+    {
+        const int wantedOrder = 11 + juce::jlimit (0, 3, settings.resolution);
+        if (wantedOrder != fftOrder)
+        {
+            fftOrder = wantedOrder;
+            fft = std::make_unique<juce::dsp::FFT> (fftOrder);
+            const int N = 1 << fftOrder;
+            fftData.assign ((size_t) N * 2, 0.0f);
+            window.resize ((size_t) N);
+            juce::dsp::WindowingFunction<float>::fillWindowingTables (window.data(), (size_t) N,
+                                                                     juce::dsp::WindowingFunction<float>::hann, false);
+        }
+
+        bool newData = false;
+        for (int s = 0; s < NumSources; ++s)
+        {
+            auto& tmp = pending[(size_t) s];
+            const int got = fifos[(size_t) s]->pull (tmp.data(), (int) tmp.size());
+            if (got <= 0) continue;
+
+            auto& r = ring[(size_t) s];
+            bool nonSilent = false;
+            for (int i = 0; i < got; ++i)
+            {
+                r[(size_t) ringPos[(size_t) s]] = tmp[(size_t) i];
+                ringPos[(size_t) s] = (ringPos[(size_t) s] + 1) % kRingSize;
+                nonSilent = nonSilent || std::abs (tmp[(size_t) i]) > 1.0e-6f;
+            }
+            if (nonSilent) lastInputTime[(size_t) s] = juce::Time::getMillisecondCounterHiRes();
+
+            const bool displayOn = settings.enabled && ! settings.freeze;
+            if (! displayOn && ! averaging)
+                continue;
+
+            computeSource (s);
+            if (averaging) ++averageFrames[(size_t) s];
+            newData = newData || displayOn;
+        }
+
+        if (newData && onNewData)
+            onNewData();
+    }
+}
