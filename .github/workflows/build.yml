@@ -9,10 +9,26 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Find project folder
+        shell: bash
+        run: |
+          f=$(find . -name CMakeLists.txt -not -path "./build/*" | awk '{ print length, $0 }' | sort -n | head -1 | cut -d' ' -f2-)
+          if [ -z "$f" ]; then
+            echo "::error::CMakeLists.txt not found. Upload the project files (Source, Resources, CMakeLists.txt...) to the repository."
+            exit 1
+          fi
+          echo "Project found in: $(dirname "$f")"
+          echo "SRC=$(dirname "$f")" >> $GITHUB_ENV
+
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+        shell: bash
+        run: cmake -S "$SRC" -B build -DCMAKE_BUILD_TYPE=Release
+
       - name: Build VST3
+        shell: bash
         run: cmake --build build --config Release --target Uhudshaizer_VST3 --parallel
+
       - uses: actions/upload-artifact@v4
         with:
           name: Uhudshaizer-Pro-Windows-VST3
@@ -22,14 +38,30 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Find project folder
+        run: |
+          f=$(find . -name CMakeLists.txt -not -path "./build/*" | awk '{ print length, $0 }' | sort -n | head -1 | cut -d' ' -f2-)
+          if [ -z "$f" ]; then
+            echo "::error::CMakeLists.txt not found. Upload the project files (Source, Resources, CMakeLists.txt...) to the repository."
+            exit 1
+          fi
+          echo "SRC=$(dirname "$f")" >> $GITHUB_ENV
+
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+        run: cmake -S "$SRC" -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
       - name: Build VST3 + AU
         run: cmake --build build --config Release --target Uhudshaizer_VST3 Uhudshaizer_AU --parallel
+
+      - name: Sign for local use
+        run: |
+          codesign --force --deep -s - "build/Uhudshaizer_artefacts/Release/VST3/Uhudshaizer Pro.vst3"
+          codesign --force --deep -s - "build/Uhudshaizer_artefacts/Release/AU/Uhudshaizer Pro.component"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Uhudshaizer-Pro-macOS-VST3-AU
           path: |
             build/Uhudshaizer_artefacts/Release/VST3/
             build/Uhudshaizer_artefacts/Release/AU/
-            
