@@ -1,0 +1,35 @@
+name: Build Uhudshaizer Pro
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build VST3
+        run: cmake --build build --config Release --target Uhudshaizer_VST3 --parallel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Uhudshaizer-Pro-Windows-VST3
+          path: build/Uhudshaizer_artefacts/Release/VST3/
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build VST3 + AU
+        run: cmake --build build --config Release --target Uhudshaizer_VST3 Uhudshaizer_AU --parallel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Uhudshaizer-Pro-macOS-VST3-AU
+          path: |
+            build/Uhudshaizer_artefacts/Release/VST3/
+            build/Uhudshaizer_artefacts/Release/AU/
+            
