@@ -26,7 +26,13 @@ jobs:
 
       - name: Build VST3
         shell: bash
-        run: cmake --build build --config Release --target Uhudshaizer_VST3 --parallel
+        run: |
+          set -o pipefail
+          if ! cmake --build build --config Release --target Uhudshaizer_VST3 --parallel 2>&1 | tee build.log; then
+            # surface compiler errors as annotations (readable without downloading the log)
+            grep -E "error C[0-9]+|fatal error|error LNK" build.log | sort -u | head -10 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
