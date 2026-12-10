@@ -130,7 +130,10 @@ namespace uhud::gui
         editor->setText (kind == Kind::Freq ? juce::String (v, 2) : kind == Kind::Slope ? juce::String (juce::roundToInt (v)) : juce::String (v, kind == Kind::Q ? 3 : 2), false);
         editor->selectAll();
         editor->grabKeyboardFocus();
-        auto commit = [this]
+        // the editor is closed asynchronously (it can't delete itself inside its own callback)
+        const juce::Component::SafePointer<ValueLabel> self (this);
+        auto close = [self] { juce::MessageManager::callAsync ([self] { if (self != nullptr) self->editor.reset(); }); };
+        auto commit = [this, close]
         {
             if (editor == nullptr || param == nullptr) return;
             auto t = editor->getText().trim().toLowerCase();
@@ -140,11 +143,11 @@ namespace uhud::gui
             param->beginChangeGesture();
             setNormalised (param->convertTo0to1 (v));
             param->endChangeGesture();
-            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<ValueLabel> (this)] { if (safe != nullptr) safe->editor.reset(); });
+            close();
         };
         editor->onReturnKey = commit;
         editor->onFocusLost = commit;
-        editor->onEscapeKey = [this] { juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<ValueLabel> (this)] { if (safe != nullptr) safe->editor.reset(); }); };
+        editor->onEscapeKey = close;
     }
 
     // ============================================================================================
