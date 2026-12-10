@@ -4,6 +4,7 @@
 #include "../PluginProcessor.h"
 #include "../core/Assist.h"
 #include "../core/Detect.h"
+#include "../core/ArtistPresets.h"
 
 namespace uhud::gui
 {
@@ -148,11 +149,34 @@ namespace uhud::gui
         juce::OwnedArray<juce::TextButton> applyButtons;
         std::vector<Detect::Suggestion> suggestions;
         std::vector<float> input;
+        Analyzer::Temporal temporal;
         juce::String signature, status;
         bool listening = false;
         double progress = 0.0;
         int highlight = -1;
         juce::Rectangle<int> listArea;
+    };
+
+    // ARTIST: vocal EQ starting points in the style of underground rap artists. Click a card to apply.
+    class ArtistPanel : public FloatingPanel
+    {
+    public:
+        explicit ArtistPanel (UhudshaizerAudioProcessor&);
+        void resized() override;
+        void paint (juce::Graphics&) override;
+        void mouseMove (const juce::MouseEvent&) override;
+        void mouseExit (const juce::MouseEvent&) override;
+        void mouseDown (const juce::MouseEvent&) override;
+
+        void applyPreset (int index);
+        int getApplied() const noexcept { return applied; }
+
+    private:
+        juce::Rectangle<int> cardBounds (int index) const;
+        UhudshaizerAudioProcessor& processor;
+        juce::TextButton undoButton;
+        int hover = -1, applied = -1;
+        juce::String status;
     };
 
     class HelpOverlay : public juce::Component

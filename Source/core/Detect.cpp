@@ -1,28 +1,53 @@
 #include "Detect.h"
 #include "Assist.h"
-#include "CurveFitter.h"
+
+// DETECT
+//
+// What the targets and rules are based on:
+//  * Long-term average spectra of commercial music fall by about 5 dB per octave between ~100 Hz and
+//    ~4 kHz and faster above; hip-hop has the most extended low end and electronic music the shallowest
+//    slope (Pestana, Ma, Reiss et al., "Spectral characteristics of popular commercial recordings
+//    1950-2010", AES 135th Convention, 2013). The mix targets below follow those slopes.
+//  * Spectra are smoothed on the ERB-rate scale (Glasberg & Moore 1990), i.e. with the frequency
+//    resolution of hearing: wide at the bottom, narrow in the presence range.
+//  * References vary more at the extremes than in the mids, so the tolerance corridor widens there
+//    (the same idea as tonal-balance meters with a target range rather than a single line).
+//  * Sibilance and harshness come and go. When a band's level fluctuates much more than the mids do,
+//    the fix is a dynamic cut that acts only on the loud moments (standard de-essing / dynamic EQ
+//    practice), not a static cut that dulls everything.
 
 namespace uhud::Detect
 {
     namespace
     {
+        struct Bump { float hz, oct, db; };
         struct Profile
         {
             float slopeLo, slopeHi;             // dB/oct below / above 1 kHz (power density)
             float lowRollHz, lowRollDb;         // extra roll-off below
             float highRollHz, highRollDb;       // extra roll-off above
-            float bumpHz, bumpOct, bumpDb;      // optional presence bump
+            Bump bump1, bump2;
             float minHz, maxHz;                 // range that is judged
             float rumbleHz;                     // below this, energy is "rumble"
+            bool dynamics;                      // look for problems that come and go
+            bool voice;                         // name the top ones sibilance
         };
 
-        // Mix / master, vocal, bass, drums, instrument
         const Profile profiles[] {
-            { 3.0f, 4.5f,  35.0f,  6.0f, 14000.0f, 6.0f,    0.0f, 1.0f, 0.0f,  30.0f, 16000.0f, 24.0f },
-            { 1.0f, 4.5f, 110.0f, 12.0f, 12000.0f, 6.0f, 3000.0f, 1.0f, 2.0f, 100.0f, 14000.0f, 75.0f },
-            { 2.0f, 7.0f,  35.0f, 12.0f,  4000.0f, 6.0f,    0.0f, 1.0f, 0.0f,  35.0f,  5000.0f, 26.0f },
-            { 3.0f, 3.5f,  40.0f,  8.0f, 14000.0f, 6.0f,    0.0f, 1.0f, 0.0f,  35.0f, 16000.0f, 28.0f },
-            { 2.0f, 4.5f,  90.0f, 10.0f, 12000.0f, 6.0f,    0.0f, 1.0f, 0.0f,  80.0f, 14000.0f, 55.0f },
+            // mix: pop / rock (~5 dB/oct, steeper above 4 kHz, low end rolled off below ~50 Hz)
+            { 5.0f, 5.0f,  50.0f, 12.0f,  4000.0f, 3.0f, { 1000, 1, 0 },      { 1000, 1, 0 }, 35.0f, 16000.0f, 25.0f, true,  false },
+            // mix: hip-hop / trap (gentler slope, extended and stronger sub)
+            { 4.9f, 4.9f,  30.0f, 12.0f,  6000.0f, 2.5f, { 55, 0.8f, 3.0f },  { 1000, 1, 0 }, 28.0f, 16000.0f, 20.0f, true,  false },
+            // mix: electronic (shallowest slope, extended both ends)
+            { 4.5f, 4.5f,  32.0f, 12.0f,  8000.0f, 2.0f, { 60, 0.8f, 2.0f },  { 1000, 1, 0 }, 30.0f, 17000.0f, 20.0f, true,  false },
+            // vocal
+            { 1.0f, 4.5f, 110.0f, 12.0f, 12000.0f, 6.0f, { 3000, 1, 2.0f },   { 1000, 1, 0 }, 100.0f, 14000.0f, 75.0f, true,  true },
+            // bass / 808
+            { 2.0f, 7.0f,  35.0f, 12.0f,  4000.0f, 6.0f, { 1000, 1, 0 },      { 1000, 1, 0 }, 35.0f,  5000.0f, 26.0f, false, false },
+            // drums (hats fluctuate by nature: no dynamic suggestions)
+            { 3.0f, 3.5f,  40.0f,  8.0f, 14000.0f, 6.0f, { 1000, 1, 0 },      { 1000, 1, 0 }, 35.0f, 16000.0f, 28.0f, false, false },
+            // instrument
+            { 2.0f, 4.5f,  90.0f, 10.0f, 12000.0f, 6.0f, { 1000, 1, 0 },      { 1000, 1, 0 }, 80.0f, 14000.0f, 55.0f, true,  false },
         };
         constexpr int kNumProfiles = (int) (sizeof (profiles) / sizeof (profiles[0]));
 
@@ -49,7 +74,7 @@ namespace uhud::Detect
             { "\xd0\x9a\xd0\xbe\xd0\xbb\xd1\x8e\xd1\x87\xd0\xb8\xd0\xb9 \xd0\xb2\xd0\xb5\xd1\x80\xd1\x85",        "\xd0\x92\xd0\xb5\xd1\x80\xd1\x85 \xd1\x81\xd0\xbb\xd0\xb8\xd1\x88\xd0\xba\xd0\xbe\xd0\xbc \xd1\x8f\xd1\x80\xd0\xba\xd0\xb8\xd0\xb9 \xd0\xb8 \xd0\xba\xd0\xbe\xd0\xbb\xd1\x8e\xd1\x87\xd0\xb8\xd0\xb9",        "\xd0\x9d\xd0\xb5 \xd1\x85\xd0\xb2\xd0\xb0\xd1\x82\xd0\xb0\xd0\xb5\xd1\x82 \xd0\xb2\xd0\xbe\xd0\xb7\xd0\xb4\xd1\x83\xd1\x85\xd0\xb0",   "\xd0\x9d\xd0\xb5\xd1\x82 \xd0\xb1\xd0\xbb\xd0\xb5\xd1\x81\xd0\xba\xd0\xb0 \xd0\xb8 \xd0\xbf\xd1\x80\xd0\xbe\xd1\x81\xd1\x82\xd0\xbe\xd1\x80\xd0\xb0 \xd1\x81\xd0\xb2\xd0\xb5\xd1\x80\xd1\x85\xd1\x83",   1.0e9f },
         };
 
-        void nameFor (Suggestion& s)
+        void nameFor (Suggestion& s, bool voice)
         {
             if (s.kind == Kind::Rumble)
             {
@@ -61,6 +86,20 @@ namespace uhud::Detect
             {
                 s.name = u ("\xd0\xa0\xd0\xb5\xd0\xb7\xd0\xbe\xd0\xbd\xd0\xb0\xd0\xbd\xd1\x81");
                 s.hint = u ("\xd0\xa3\xd0\xb7\xd0\xba\xd0\xb8\xd0\xb9 \xd0\xbf\xd0\xb8\xd0\xba, \xd0\xba\xd0\xbe\xd1\x82\xd0\xbe\xd1\x80\xd1\x8b\xd0\xb9 \xd0\xb7\xd0\xb2\xd0\xb5\xd0\xbd\xd0\xb8\xd1\x82");
+                return;
+            }
+            if (s.kind == Kind::Dynamic)
+            {
+                if (voice && s.freq >= 4500.0f)
+                {
+                    s.name = u ("\xd0\xa1\xd0\xb8\xd0\xb1\xd0\xb8\xd0\xbb\xd1\x8f\xd0\xbd\xd1\x82\xd1\x8b");
+                    s.hint = u ("\xd0\x9e\xd1\x81\xd1\x82\xd1\x80\xd1\x8b\xd0\xb5 \xc2\xab\xd1\x81\xc2\xbb \xd0\xb8 \xc2\xab\xd1\x88\xc2\xbb: \xd0\xb4\xd0\xb8\xd0\xbd\xd0\xb0\xd0\xbc\xd0\xb8\xd1\x87\xd0\xb5\xd1\x81\xd0\xba\xd0\xb8\xd0\xb9 \xd1\x81\xd1\x80\xd0\xb5\xd0\xb7 \xd1\x80\xd0\xb0\xd0\xb1\xd0\xbe\xd1\x82\xd0\xb0\xd0\xb5\xd1\x82 \xd1\x82\xd0\xbe\xd0\xbb\xd1\x8c\xd0\xba\xd0\xbe \xd0\xbd\xd0\xb0 \xd0\xbd\xd0\xb8\xd1\x85 (\xd0\xb4\xd0\xb5-\xd1\x8d\xd1\x81\xd1\x81\xd0\xb5\xd1\x80)");
+                }
+                else
+                {
+                    s.name = u ("\xd0\xa0\xd0\xb5\xd0\xb7\xd0\xba\xd0\xb8\xd0\xb5 \xd0\xb2\xd1\x81\xd0\xbf\xd1\x8b\xd1\x88\xd0\xba\xd0\xb8");
+                    s.hint = u ("\xd0\xa0\xd0\xb5\xd0\xb7\xd0\xba\xd0\xbe\xd1\x81\xd1\x82\xd1\x8c \xd0\xbf\xd0\xbe\xd1\x8f\xd0\xb2\xd0\xbb\xd1\x8f\xd0\xb5\xd1\x82\xd1\x81\xd1\x8f \xd0\xbc\xd0\xbe\xd0\xbc\xd0\xb5\xd0\xbd\xd1\x82\xd0\xb0\xd0\xbc\xd0\xb8: \xd0\xb4\xd0\xb8\xd0\xbd\xd0\xb0\xd0\xbc\xd0\xb8\xd1\x87\xd0\xb5\xd1\x81\xd0\xba\xd0\xb8\xd0\xb9 \xd1\x81\xd1\x80\xd0\xb5\xd0\xb7 \xd0\xb3\xd0\xb0\xd1\x81\xd0\xb8\xd1\x82 \xd1\x82\xd0\xbe\xd0\xbb\xd1\x8c\xd0\xba\xd0\xbe \xd0\xb3\xd1\x80\xd0\xbe\xd0\xbc\xd0\xba\xd0\xb8\xd0\xb5 \xd0\xbc\xd0\xb5\xd1\x81\xd1\x82\xd0\xb0");
+                }
                 return;
             }
             for (auto& n : names)
@@ -80,9 +119,47 @@ namespace uhud::Detect
             return v[v.size() / 2];
         }
 
+        // Gaussian smoothing on the ERB-rate scale. inPowerDomain: average powers (spectra), else dB values.
+        std::vector<float> smoothErb (const std::vector<float>& freqs, const std::vector<float>& values, float sigmaErb, bool inPowerDomain)
+        {
+            const size_t n = freqs.size();
+            std::vector<float> e (n), w (n), out (n);
+            std::vector<double> v (n);
+            for (size_t i = 0; i < n; ++i)
+            {
+                e[i] = erbRate (freqs[i]);
+                v[i] = inPowerDomain ? std::pow (10.0, values[i] * 0.1) : (double) values[i];
+            }
+            for (size_t i = 0; i < n; ++i)    // local spacing: makes the weights independent of point density
+                w[i] = 0.5f * (e[juce::jmin (n - 1, i + 1)] - e[i > 0 ? i - 1 : 0]) + 1.0e-6f;
+            for (size_t i = 0; i < n; ++i)
+            {
+                double acc = 0.0, wsum = 0.0;
+                for (size_t j = i; j-- > 0;)
+                {
+                    const float d = (e[j] - e[i]) / sigmaErb;
+                    if (d < -3.0f) break;
+                    const double g = std::exp (-0.5 * d * d) * w[j];
+                    acc += g * v[j];
+                    wsum += g;
+                }
+                for (size_t j = i; j < n; ++j)
+                {
+                    const float d = (e[j] - e[i]) / sigmaErb;
+                    if (d > 3.0f) break;
+                    const double g = std::exp (-0.5 * d * d) * w[j];
+                    acc += g * v[j];
+                    wsum += g;
+                }
+                const double r = acc / juce::jmax (1.0e-12, wsum);
+                out[i] = inPowerDomain ? (float) (10.0 * std::log10 (juce::jmax (1.0e-14, r))) : (float) r;
+            }
+            return out;
+        }
+
         struct Prepared
         {
-            std::vector<float> freqs, predicted, smooth, target, dev, eqDb;
+            std::vector<float> freqs, predicted, smooth, target, dev, eqDb, tol;
             std::vector<bool> valid, contentOk;
             float offset = 0.0f, maxHz = 16000.0f;
             bool ok = false;
@@ -103,14 +180,17 @@ namespace uhud::Detect
             calc.build (current, o.sampleRate, false);
             p.predicted.resize ((size_t) N);
             p.eqDb.resize ((size_t) N);
+            p.tol.resize ((size_t) N);
             for (int i = 0; i < N; ++i)
             {
                 const double f = p.freqs[(size_t) i];
                 const double eq = f < 0.49 * o.sampleRate ? juce::jlimit (-60.0, 30.0, calc.totalDb (f)) : 0.0;
                 p.eqDb[(size_t) i] = (float) eq;
                 p.predicted[(size_t) i] = juce::jmax (-140.0f, inputDb[(size_t) i] + (float) eq);
+                p.tol[(size_t) i] = toleranceDb ((float) f);
             }
-            p.smooth = CurveFitter::smoothOctave (p.freqs, p.predicted, 1.0f / 3.0f);
+            // tonal balance as hearing resolves it (about one and a half auditory filters wide)
+            p.smooth = smoothErb (p.freqs, p.predicted, 1.5f, true);
             p.target = targetCurve (o.source);
 
             float maxLevel = -200.0f;
@@ -126,7 +206,8 @@ namespace uhud::Detect
             }
             p.offset = median (ref);
             for (auto& v : raw) v -= p.offset;
-            p.dev = CurveFitter::smoothOctave (p.freqs, raw, 1.0f / 2.0f);
+            // broad deviations: a few auditory filters wide
+            p.dev = smoothErb (p.freqs, raw, 2.5f, false);
 
             p.valid.resize ((size_t) N);
             p.contentOk.resize ((size_t) N);
@@ -149,9 +230,22 @@ namespace uhud::Detect
         }
     }
 
+    float erbRate (float hz)
+    {
+        return 21.4f * std::log10 (4.37e-3f * hz + 1.0f);
+    }
+
+    float toleranceDb (float hz)
+    {
+        if (hz < 250.0f)  return juce::jmin (5.0f, 3.0f + 2.0f * std::log2 (250.0f / juce::jmax (1.0f, hz)) / std::log2 (250.0f / 40.0f));
+        if (hz > 4000.0f) return juce::jmin (5.5f, 3.0f + 2.5f * std::log2 (hz / 4000.0f) / 2.0f);
+        return 3.0f;
+    }
+
     const juce::StringArray& sourceNames()
     {
-        static const juce::StringArray s { u ("\xd0\x9c\xd0\xb8\xd0\xba\xd1\x81 / \xd0\xbc\xd0\xb0\xd1\x81\xd1\x82\xd0\xb5\xd1\x80"), u ("\xd0\x92\xd0\xbe\xd0\xba\xd0\xb0\xd0\xbb"), u ("\xd0\x91\xd0\xb0\xd1\x81"), u ("\xd0\x91\xd0\xb0\xd1\x80\xd0\xb0\xd0\xb1\xd0\xb0\xd0\xbd\xd1\x8b"), u ("\xd0\x98\xd0\xbd\xd1\x81\xd1\x82\xd1\x80\xd1\x83\xd0\xbc\xd0\xb5\xd0\xbd\xd1\x82") };
+        static const juce::StringArray s { u ("\xd0\x9c\xd0\xb8\xd0\xba\xd1\x81: \xd0\xbf\xd0\xbe\xd0\xbf / \xd1\x80\xd0\xbe\xd0\xba"), u ("\xd0\x9c\xd0\xb8\xd0\xba\xd1\x81: \xd1\x85\xd0\xb8\xd0\xbf-\xd1\x85\xd0\xbe\xd0\xbf / \xd1\x82\xd1\x80\xd0\xb0\xd0\xbf"), u ("\xd0\x9c\xd0\xb8\xd0\xba\xd1\x81: \xd1\x8d\xd0\xbb\xd0\xb5\xd0\xba\xd1\x82\xd1\x80\xd0\xbe\xd0\xbd\xd0\xb8\xd0\xba\xd0\xb0"),
+                                           u ("\xd0\x92\xd0\xbe\xd0\xba\xd0\xb0\xd0\xbb"), u ("\xd0\x91\xd0\xb0\xd1\x81 / 808"), u ("\xd0\x91\xd0\xb0\xd1\x80\xd0\xb0\xd0\xb1\xd0\xb0\xd0\xbd\xd1\x8b"), u ("\xd0\x98\xd0\xbd\xd1\x81\xd1\x82\xd1\x80\xd1\x83\xd0\xbc\xd0\xb5\xd0\xbd\xd1\x82") };
         return s;
     }
 
@@ -167,11 +261,12 @@ namespace uhud::Detect
             float v = oct < 0.0f ? -p.slopeLo * oct : -p.slopeHi * oct;
             if (f < p.lowRollHz)  v -= p.lowRollDb * std::log2 (p.lowRollHz / f);
             if (f > p.highRollHz) v -= p.highRollDb * std::log2 (f / p.highRollHz);
-            if (p.bumpDb != 0.0f)
-            {
-                const float d = std::log2 (f / p.bumpHz) / p.bumpOct;
-                v += p.bumpDb * std::exp (-d * d);
-            }
+            for (const auto& b : { p.bump1, p.bump2 })
+                if (b.db != 0.0f)
+                {
+                    const float d = std::log2 (f / b.hz) / b.oct;
+                    v += b.db * std::exp (-d * d);
+                }
             c[i] = v;
         }
         return c;
@@ -191,7 +286,7 @@ namespace uhud::Detect
 
         const auto& prof = profile (o.source);
         const int N = Analyzer::kDisplayPoints;
-        const float T = juce::jmax (1.0f, o.thresholdDb);
+        const float T = juce::jmax (0.5f, o.thresholdDb / 3.0f);   // in units of the tolerance corridor
         const float amount = juce::jlimit (0.0f, 1.0f, o.amount);
         std::vector<std::pair<float, Suggestion>> scored;
 
@@ -209,7 +304,7 @@ namespace uhud::Detect
                 ++count;
             }
             const float mean = count > 0 ? (float) (sum / count) : 0.0f;
-            if (count > 0 && mean > T + 1.0f && level > -110.0f)
+            if (count > 0 && mean > toleranceDb (prof.rumbleHz) * T + 1.0f && level > -110.0f)
             {
                 Suggestion s;
                 s.kind = Kind::Rumble;
@@ -222,12 +317,12 @@ namespace uhud::Detect
                 s.band.freq = prof.rumbleHz;
                 s.band.q = 0.7071f;
                 s.band.slopeDb = 24.0f;
-                nameFor (s);
+                nameFor (s, prof.voice);
                 scored.push_back ({ 100.0f + mean, s });      // cheap and almost always right: first
             }
         }
 
-        // ---- broad excess / deficit regions ----
+        // ---- broad excess / deficit regions, judged against the tolerance corridor ----
         std::vector<std::pair<int, int>> taken;   // index extents already explained
         auto isTaken = [&] (int i)
         {
@@ -241,30 +336,34 @@ namespace uhud::Detect
             {
                 return p.valid[(size_t) i] && (sign > 0.0f || p.contentOk[(size_t) i]);
             };
+            // deviation in units of the local tolerance: 1.0 = at the edge of the corridor
+            auto norm = [&] (int i) { return sign * p.dev[(size_t) i] / p.tol[(size_t) i]; };
+
             std::vector<int> peaks;
             for (int i = 0; i < N; ++i)
             {
                 if (! usable (i)) continue;
-                const float v = sign * p.dev[(size_t) i];
+                const float v = norm (i);
                 if (v <= T) continue;
                 bool isMax = true;
                 for (int j = juce::jmax (0, i - 4); j <= juce::jmin (N - 1, i + 4) && isMax; ++j)
-                    if (j != i && usable (j) && sign * p.dev[(size_t) j] > v) isMax = false;
+                    if (j != i && usable (j) && norm (j) > v) isMax = false;
                 if (isMax) peaks.push_back (i);
             }
-            std::sort (peaks.begin(), peaks.end(), [&] (int a, int b) { return sign * p.dev[(size_t) a] > sign * p.dev[(size_t) b]; });
+            std::sort (peaks.begin(), peaks.end(), [&] (int a, int b) { return norm (a) > norm (b); });
 
             for (const int pk : peaks)
             {
                 if (isTaken (pk)) continue;
                 const float peakDev = sign * p.dev[(size_t) pk];
+                const float peakN = norm (pk);
 
                 int lo = pk, hi = pk;
-                while (lo > 0 && usable (lo - 1) && sign * p.dev[(size_t) lo - 1] > T * 0.5f) --lo;
-                while (hi < N - 1 && usable (hi + 1) && sign * p.dev[(size_t) hi + 1] > T * 0.5f) ++hi;
+                while (lo > 0 && usable (lo - 1) && norm (lo - 1) > T * 0.5f) --lo;
+                while (hi < N - 1 && usable (hi + 1) && norm (hi + 1) > T * 0.5f) ++hi;
                 int hl = pk, hh = pk;
-                while (hl > lo && sign * p.dev[(size_t) hl - 1] > peakDev * 0.5f) --hl;
-                while (hh < hi && sign * p.dev[(size_t) hh + 1] > peakDev * 0.5f) ++hh;
+                while (hl > lo && norm (hl - 1) > peakN * 0.5f) --hl;
+                while (hh < hi && norm (hh + 1) > peakN * 0.5f) ++hh;
 
                 double meanSum = 0.0, wSum = 0.0, logF = 0.0;
                 for (int i = lo; i <= hi; ++i) meanSum += sign * p.dev[(size_t) i];
@@ -339,9 +438,83 @@ namespace uhud::Detect
                     if (eqHere * s.band.gain < 0.0f && std::abs (eqHere) >= 3.0f) handled = true;
                 }
                 if (handled) { taken.push_back ({ lo, hi }); continue; }
-                nameFor (s);
+                nameFor (s, prof.voice);
                 taken.push_back ({ lo, hi });
                 scored.push_back ({ mag * std::sqrt (juce::jmax (0.33f, bwAll)), s });
+            }
+        }
+
+        // ---- problems that come and go: dynamic cuts (de-essing, harsh flashes) ----
+        if (prof.dynamics && o.temporal != nullptr && o.temporal->valid())
+        {
+            const auto& t = *o.temporal;
+            std::vector<float> refStd;
+            for (size_t k = 0; k < t.centreHz.size(); ++k)
+                if (t.centreHz[k] >= 250.0f && t.centreHz[k] <= 2500.0f) refStd.push_back (t.stdDb[k]);
+            const float ref = median (refStd);
+            const float need = prof.voice ? 2.5f : 3.5f;    // mixes: hats fluctuate too, ask for more
+            auto excess = [&] (size_t i) { return t.stdDb[i] - ref; };
+
+            size_t k = 0;
+            while (k < t.centreHz.size())
+            {
+                const float f = t.centreHz[k];
+                if (f < 2000.0f || f > juce::jmin (11000.0f, p.maxHz) || excess (k) <= need) { ++k; continue; }
+
+                const size_t a = k;
+                size_t b = k, best = k;
+                while (b + 1 < t.centreHz.size() && t.centreHz[b + 1] <= 11000.0f && excess (b + 1) > need * 0.7f) ++b;
+                for (size_t i = a; i <= b; ++i) if (excess (i) > excess (best)) best = i;
+                k = b + 1;
+
+                const float centre = t.centreHz[best];
+                const float loHz = t.centreHz[a] / 1.12f, hiHz = t.centreHz[b] * 1.12f;
+                const float exc = excess (best);
+
+                bool handled = false;
+                for (auto& bp : current)
+                    handled = handled || (bp.used && ! bp.bypass && bp.dynamic && std::abs (std::log2 (bp.freq / centre)) < 1.0f / 3.0f);
+                if (handled) continue;
+
+                Suggestion s;
+                s.kind = Kind::Dynamic;
+                s.freq = centre;
+                s.loHz = loHz;
+                s.hiHz = hiHz;
+                s.deviationDb = exc;
+                s.band.used = true;
+                s.band.type = FilterType::Bell;
+                s.band.freq = centre;
+                s.band.q = juce::jlimit (1.5f, 6.0f, centre / juce::jmax (1.0f, hiHz - loHz) * 1.4f);
+                s.band.gain = 0.0f;
+                s.band.dynamic = true;
+                s.band.ratio = 4.0f;
+                s.band.attackMs = centre >= 4500.0f ? 1.0f : 3.0f;
+                s.band.releaseMs = centre >= 4500.0f ? 60.0f : 90.0f;
+                float range = (exc * 1.2f + 2.0f) * amount * 1.3f;
+
+                // a static excess in the same place becomes part of this dynamic cut (it only acts when loud)
+                for (auto it = scored.begin(); it != scored.end();)
+                {
+                    const auto& st = it->second;
+                    if (st.kind == Kind::Excess && st.freq >= loHz / 1.3f && st.freq <= hiHz * 1.3f)
+                    {
+                        range = juce::jmax (range, std::abs (st.band.gain));
+                        it = scored.erase (it);
+                    }
+                    else ++it;
+                }
+                s.band.dynRange = -juce::jlimit (2.0f, 10.0f, range);
+
+                // threshold: the band detector sees the band-passed level. From the mean per-bin level:
+                // band power = bins inside the detector's noise bandwidth (pi/2 * f / Q), Hann bins read 3x
+                // the power per bin, a peak follower sits ~3.5 dB over RMS -> about -1.3 dB overall.
+                // + 0.8 sigma: only the loudest moments are cut.
+                const float enbw = juce::MathConstants<float>::halfPi * centre / s.band.q;
+                const float bandDb = t.meanDb[best] + 10.0f * std::log10 (juce::jmax (1.0f, enbw / t.binHz)) - 1.3f;
+                s.band.threshold = juce::jlimit (-80.0f, -6.0f, bandDb + 0.8f * t.stdDb[best]);
+                nameFor (s, prof.voice);
+                scored.push_back ({ 5.0f + exc * 1.5f, s });
             }
         }
 
@@ -355,7 +528,8 @@ namespace uhud::Detect
                 for (auto& b : current)
                     near = near || (b.used && ! b.bypass && std::abs (std::log2 (r.freq / b.freq)) < 1.0f / 6.0f);
                 for (auto& sc : scored)
-                    near = near || (sc.second.kind == Kind::Excess && sc.second.band.type == FilterType::Bell
+                    near = near || ((sc.second.kind == Kind::Excess || sc.second.kind == Kind::Dynamic)
+                                    && sc.second.band.type == FilterType::Bell
                                     && std::abs (std::log2 (r.freq / sc.second.band.freq)) < 0.25f);
                 if (near) continue;
 
@@ -368,7 +542,7 @@ namespace uhud::Detect
                 s.band = Assist::fixForResonance (r);
                 s.band.dynRange = -juce::jlimit (2.0f, 12.0f, r.excessDb * amount * 1.2f);
                 s.band.threshold = juce::jlimit (-90.0f, -12.0f, r.levelDb - 15.0f);
-                nameFor (s);
+                nameFor (s, prof.voice);
                 scored.push_back ({ r.excessDb * 0.6f, s });
             }
         }

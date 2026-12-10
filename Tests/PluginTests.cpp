@@ -13,6 +13,7 @@
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
 #include "../Source/core/Detect.h"
+#include "../Source/core/ArtistPresets.h"
 #include "../Source/core/Profile.h"
 #include "../Source/core/Assist.h"
 
@@ -719,6 +720,14 @@ static void renderScreens (const File& outDir)
     h.pumpMessages (50);
 
     std::unique_ptr<AudioProcessorEditor> ed (proc.createEditor());
+    {
+        // opens at ~2/3 of the screen width (bounded by 85 % of its height), not at a small fixed size
+        float expect = 1.0f;
+        if (auto* d = Desktop::getInstance().getDisplays().getPrimaryDisplay())
+            expect = jlimit (0.6f, 2.5f, jmin ((float) d->userArea.getWidth() * 2.0f / 3.0f / 1280.0f, (float) d->userArea.getHeight() * 0.85f / 780.0f));
+        check (std::abs (ed->getWidth() - roundToInt (1280.0f * expect)) <= 1, "Window opens at about 2/3 of the screen",
+               String (ed->getWidth()) + " x " + String (ed->getHeight()));
+    }
     ed->setSize (1280, 780);
     auto* editor = dynamic_cast<UhudshaizerAudioProcessorEditor*> (ed.get());
 
@@ -812,6 +821,16 @@ static void renderScreens (const File& outDir)
     editor->getGraph().setSelectedBand (2);
     feed (6);
     save ("ui_floating_panel.png");
+    if (auto* fp = editor->getGraph().getFloatingPanel())
+    {
+        check (fp->isVisible() && fp->getWidth() <= 260 && fp->getHeight() <= 80, "Compact panel next to the point",
+               String (fp->getWidth()) + " x " + String (fp->getHeight()));
+        fp->showShapes (true);
+        feed (1);
+        save ("ui_floating_shapes.png");
+        check (fp->getHeight() > 100, "Shape button opens the row of filter shapes");
+        fp->showShapes (false);
+    }
 
     // Assist panel screenshot
     editor->getGraph().setSelectedBand (-1);
@@ -846,6 +865,23 @@ static void renderScreens (const File& outDir)
         }
         g.onToggleDetectPanel();
         feed (2);
+    }
+
+    // ARTIST: big button opens the cards, a click applies the preset
+    {
+        auto& tb = editor->getTopBar();
+        ignoreUnused (tb);
+        tb.onArtist();
+        auto& ap = editor->getArtistPanel();
+        check (ap.isVisible(), "ARTIST button opens the artist presets");
+        feed (2);
+        save ("ui_artist.png");
+        ap.applyPreset (0);
+        feed (8);
+        check (ap.getApplied() == 0 && proc.apvts.getRawParameterValue (uhud::ID::rageOn)->load() > 0.5f, "Clicking a card applies the artist preset");
+        proc.undoManager.undo();
+        tb.onArtist();
+        feed (6);
     }
 
     // Instance List (other processors of this test are live instances)
@@ -937,29 +973,68 @@ static void runDetectTests()
                String ((int) found.size()) + " -> " + String ((int) after.size()) + ": " + al);
     }
 
+
+    // research basis: genre targets and tolerance corridor
+    {
+        auto pop = Detect::targetCurve (0), hiphop = Detect::targetCurve (1);
+        const auto at = [] (const std::vector<float>& c, float hz) { return c[(size_t) jlimit (0, Analyzer::kDisplayPoints - 1, roundToInt (Analyzer::frequencyToPoint (hz)))]; };
+        const float popSlope = (at (pop, 250.0f) - at (pop, 2000.0f)) / 3.0f;
+        const bool hipLow = (at (hiphop, 45.0f) - at (hiphop, 1000.0f)) > (at (pop, 45.0f) - at (pop, 1000.0f)) + 3.0f;
+        check (std::abs (popSlope - 5.0f) < 0.3f && hipLow, "Detect targets follow the LTAS study (5 dB/oct; hip-hop has more sub)",
+               String (popSlope, 2) + " dB/oct");
+        check (Detect::toleranceDb (1000.0f) < Detect::toleranceDb (40.0f) && Detect::toleranceDb (1000.0f) < Detect::toleranceDb (15000.0f)
+               && std::abs (Detect::erbRate (1000.0f) - 15.6f) < 0.2f, "Tolerance widens at the extremes; ERB-rate scale is correct",
+               String (Detect::erbRate (1000.0f), 2) + " ERB at 1 kHz");
+    }
+
+    // problems that come and go -> dynamic cut (synthetic statistics)
+    {
+        Analyzer::Temporal tt;
+        for (float f = 50.0f; f < 17000.0f; f *= std::exp2 (1.0f / 3.0f))
+        {
+            tt.centreHz.push_back (f);
+            tt.meanDb.push_back (-60.0f);
+            tt.stdDb.push_back (f > 5600.0f && f < 9000.0f ? 8.0f : 2.0f);
+        }
+        tt.binHz = (float) kFs / 4096.0f;
+        Detect::Options ov = o;
+        ov.source = 3;
+        ov.temporal = &tt;
+        auto vt = Detect::targetCurve (3);
+        std::vector<float> vs (vt.size());
+        for (size_t i = 0; i < vs.size(); ++i) vs[i] = vt[i] - 60.0f;
+        bool dyn = false;
+        for (auto& sg : Detect::analyse (vs, none, ov))
+            dyn = dyn || (sg.kind == Detect::Kind::Dynamic && sg.freq > 5000.0f && sg.freq < 10000.0f && sg.band.dynamic && sg.band.dynRange < -2.0f);
+        for (auto& sd : tt.stdDb) sd = 2.0f;
+        bool none2 = true;
+        for (auto& sg : Detect::analyse (vs, none, ov)) none2 = none2 && sg.kind != Detect::Kind::Dynamic;
+        check (dyn && none2, "Detect: fluctuating 6-9 kHz on a vocal -> de-esser; steady -> nothing");
+    }
     // a deliberate cut is respected: no "missing" suggestion where the EQ already cuts on purpose
     {
         std::vector<float> dip (target.size());
         for (size_t i = 0; i < dip.size(); ++i)
         {
             const float f = Analyzer::pointToFrequency ((int) i);
-            const float d = std::log2 (f / 500.0f) / 0.5f;
-            dip[i] = target[i] - 60.0f - 8.0f * std::exp (-d * d);       // the input lacks 500 Hz...
+            const float d = std::log2 (f / 500.0f) / 0.8f;
+            dip[i] = target[i] - 60.0f - 10.0f * std::exp (-d * d);      // the input lacks 500 Hz...
         }
         bool before = false;
         for (auto& sg : Detect::analyse (dip, none, o)) before = before || (sg.kind == Detect::Kind::Deficit && sg.freq > 350.0f && sg.freq < 700.0f);
         std::array<BandParams, kNumBands> eq {};
-        eq[0].used = true; eq[0].type = FilterType::Bell; eq[0].freq = 500.0f; eq[0].gain = -6.0f; eq[0].q = 1.0f;   // ...and the user cuts it further
+        eq[0].used = true; eq[0].type = FilterType::Bell; eq[0].freq = 500.0f; eq[0].gain = -6.0f; eq[0].q = 0.8f;   // ...and the user cuts it further
         bool after = false;
         for (auto& sg : Detect::analyse (dip, eq, o)) after = after || (sg.kind == Detect::Kind::Deficit && sg.freq > 350.0f && sg.freq < 700.0f);
-        check (before && ! after, "Detect respects a deliberate cut (no boost proposed against it)");
+        check (before && ! after, "Detect respects a deliberate cut (no boost proposed against it)",
+               String (before ? "found before" : "not found before") + ", " + (after ? "still proposed after" : "gone after"));
     }
 
     // vocal with rumble -> low cut
     {
         Detect::Options v = o;
-        v.source = 1;
-        auto vt = Detect::targetCurve (1);
+        v.source = 3;
+        auto vt = Detect::targetCurve (3);
         std::vector<float> vs (vt.size());
         for (size_t i = 0; i < vs.size(); ++i)
         {
@@ -993,7 +1068,9 @@ static void runDetectTests()
         const double secs = proc.analyzer.getDetectSeconds (Analyzer::Pre);
         proc.analyzer.stopDetect();
         const auto avg = proc.analyzer.getDetectAverage (Analyzer::Pre);
-        auto sug = Detect::analyse (avg, proc.readBandParams(), o);
+        Detect::Options od = o;
+        od.source = 5;                      // drums target: close to the pink slope of the test noise
+        auto sug = Detect::analyse (avg, proc.readBandParams(), od);
         int hit = -1;
         String l;
         for (int i = 0; i < (int) sug.size(); ++i)
@@ -1006,7 +1083,7 @@ static void runDetectTests()
         {
             proc.applyBands ({ sug[(size_t) hit].band }, false);
             bool left = false;
-            for (auto& sg : Detect::analyse (avg, proc.readBandParams(), o))
+            for (auto& sg : Detect::analyse (avg, proc.readBandParams(), od))
                 left = left || (sg.kind == Detect::Kind::Excess && sg.freq > 170.0f && sg.freq < 380.0f && sg.band.gain < -2.0f);
             const float g250 = gainAt (h, 250.0);
             check (! left && g250 < -2.0f, "Applied Detect band cuts 250 Hz and leaves the list", String (g250, 1) + " dB at 250 Hz");
@@ -1020,6 +1097,139 @@ static void runDetectTests()
         check (ok, "applyBands keeps dynamic settings (Assist Fix / Detect resonance)");
         proc.releaseResources();
     }
+    // real audio: steady voice-like noise with short "s" bursts at 7 kHz -> dynamic cut that only acts on the bursts
+    {
+        UhudshaizerAudioProcessor proc;
+        Host h (proc);
+        proc.setPlayConfigDetails (2, 2, kFs, kBlock);
+        proc.prepareToPlay (kFs, kBlock);
+        resetBands (h);
+        IIRFilter bp;
+        bp.setCoefficients (IIRCoefficients::makeBandPass (kFs, 7000.0, 2.0));
+        auto body = pinkNoise (21, 0.06f);
+        Random rng (5);
+        const int period = (int) (kFs * 0.5), burst = (int) (kFs * 0.07);
+        auto src = [&] (int64 t) { const float b = (int) (t % period) < burst ? bp.processSingleSampleRaw (rng.nextFloat() * 2.0f - 1.0f) * 1.6f : 0.0f; return body (t) + b; };
+        proc.analyzer.startDetect();
+        int64 t = 0;
+        for (int k = 0; k < 120 && proc.analyzer.getDetectSeconds (Analyzer::Pre) < 5.0; ++k)
+        {
+            h.run (src, 4096, t);
+            h.pumpMessages (40);
+        }
+        proc.analyzer.stopDetect();
+        const auto tmp = proc.analyzer.getDetectTemporal (Analyzer::Pre);
+        Detect::Options ov = o;
+        ov.source = 3;
+        ov.temporal = &tmp;
+        const auto sug = Detect::analyse (proc.analyzer.getDetectAverage (Analyzer::Pre), proc.readBandParams(), ov);
+        int hit = -1;
+        String l;
+        for (int i = 0; i < (int) sug.size(); ++i)
+        {
+            l << sug[(size_t) i].name << " " << roundToInt (sug[(size_t) i].freq) << "; ";
+            if (sug[(size_t) i].kind == Detect::Kind::Dynamic && sug[(size_t) i].freq > 4500.0f && sug[(size_t) i].freq < 11000.0f) hit = i;
+        }
+        check (hit >= 0, "Detect on real audio: \"s\" bursts at 7 kHz -> de-esser suggestion", l);
+
+        if (hit >= 0)
+        {
+            // energy around 7 kHz during the bursts and between them, before and after the suggested band
+            auto measure = [&] ()
+            {
+                IIRFilter probe;
+                probe.setCoefficients (IIRCoefficients::makeBandPass (kFs, 7000.0, 2.0));
+                int64 tt = 0;
+                auto out = h.run (src, period * 6, tt);
+                double eb = 0, eq = 0; int nb = 0, nq = 0;
+                for (size_t i = (size_t) period * 2; i < out.size(); ++i)
+                {
+                    const float y = probe.processSingleSampleRaw (out[i]);
+                    const int ph = (int) (i % (size_t) period);
+                    if (ph > burst / 4 && ph < burst) { eb += y * y; ++nb; }
+                    else if (ph > burst * 2) { eq += y * y; ++nq; }
+                }
+                return std::pair<double, double> (10.0 * std::log10 (eb / jmax (1, nb) + 1e-20), 10.0 * std::log10 (eq / jmax (1, nq) + 1e-20));
+            };
+            const auto before = measure();
+            proc.applyBands ({ sug[(size_t) hit].band }, false);
+            const auto after = measure();
+            const double burstCut = before.first - after.first, quietCut = before.second - after.second;
+            check (burstCut > 2.0 && quietCut < burstCut * 0.5, "The de-esser cuts the bursts, leaves the rest",
+                   "bursts -" + String (burstCut, 1) + " dB, between -" + String (quietCut, 1) + " dB (threshold "
+                   + String (sug[(size_t) hit].band.threshold, 1) + " dB)");
+        }
+        proc.releaseResources();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Artist presets
+static void runArtistTests()
+{
+    std::cout << "\n=== Artist presets ===" << std::endl;
+    using namespace uhud;
+    UhudshaizerAudioProcessor proc;
+    Host h (proc);
+    proc.setPlayConfigDetails (2, 2, kFs, kBlock);
+    proc.prepareToPlay (kFs, kBlock);
+    resetBands (h);
+
+    const auto& presets = Artists::all();
+    check (presets.size() >= 7, "Artist presets available", String ((int) presets.size()));
+    bool allOk = true;
+    String bad;
+    for (auto& p : presets)
+    {
+        Artists::apply (proc, p);
+        int used = 0;
+        for (auto& b : proc.readBandParams()) used += b.used ? 1 : 0;
+        const bool rage = proc.apvts.getRawParameterValue (ID::rageOn)->load() > 0.5f;
+        const int character = roundToInt (proc.apvts.getRawParameterValue (ID::character)->load());
+        int64 t = 0;
+        auto out = h.run (pinkNoise (9, 0.1f), (int) kFs, t);
+        bool finite = true;
+        float peak = 0.0f;
+        for (auto x : out) { finite = finite && std::isfinite (x); peak = jmax (peak, std::abs (x)); }
+        const bool ok = used == (int) p.bands.size() && rage == p.rage && character == p.character && finite && peak < 1.5f;
+        if (! ok) { allOk = false; bad << p.name << " "; }
+    }
+    check (allOk, "Every artist preset loads its bands, character and Rage, output stays clean", bad);
+    h.set ("Rage Mode", 0.0f);
+
+    // the curves do what the descriptions say
+    auto find = [&] (const String& n) { for (auto& p : presets) if (p.name == n) return &p; return (const Artists::Preset*) nullptr; };
+    if (auto* nett = find ("Nettspend"))
+    {
+        Artists::apply (proc, *nett);
+        h.set ("Rage Mode", 0.0f);
+        const float mid = gainAt (h, 1400.0), sheen = gainAt (h, 10000.0), low = gainAt (h, 60.0);
+        check (mid > 2.5f && sheen < -2.0f && low < -12.0f, "Nettspend: mids pushed, top sheen dipped, lows cut",
+               String (mid, 1) + " / " + String (sheen, 1) + " / " + String (low, 1) + " dB");
+    }
+    if (auto* prada = find ("Pradabagshawty"))
+    {
+        Artists::apply (proc, *prada);
+        const float mud = gainAt (h, 280.0), air = gainAt (h, 14000.0);
+        check (mud < -2.0f && air > 2.5f, "Pradabagshawty: mud cut, air boosted", String (mud, 1) + " / " + String (air, 1) + " dB");
+    }
+    if (auto* prot = find ("Protect"))
+    {
+        Artists::apply (proc, *prot);
+        const float warm = gainAt (h, 150.0), top = gainAt (h, 12000.0);
+        check (warm > 1.0f && top < -2.0f, "Protect: warm lows, soft top", String (warm, 1) + " / " + String (top, 1) + " dB");
+    }
+    {
+        Artists::apply (proc, presets.front());
+        h.pumpMessages (300);              // the parameter tree (what undo records) is updated asynchronously
+        proc.undoManager.undo();
+        h.pumpMessages (100);
+        int used = 0;
+        for (auto& b : proc.readBandParams()) used += b.used ? 1 : 0;
+        const bool rage = proc.apvts.getRawParameterValue (ID::rageOn)->load() > 0.5f;
+        check (! rage && used != (int) presets.front().bands.size(), "Undo takes an artist preset back in one step");
+    }
+    proc.releaseResources();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1284,6 +1494,7 @@ int main (int argc, char* argv[])
     if (argc > 2 && String (argv[2]) == "--detect")
     {
         runDetectTests();
+        runArtistTests();
         gReference.reset();
         return 0;
     }
@@ -1301,6 +1512,7 @@ int main (int argc, char* argv[])
         runFeatureTests (ft);
         runV12Tests();
         runDetectTests();
+        runArtistTests();
     }
 
     // ---- the real VST3 binary ----

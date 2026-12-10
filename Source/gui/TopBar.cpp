@@ -69,7 +69,7 @@ namespace uhud::gui
     {
         for (auto* c : std::initializer_list<juce::Component*> { &undoButton, &redoButton, &abButton, &copyButton, &prevButton,
                                                                  &nextButton, &presetButton, &helpButton, &settingsButton,
-                                                                 &fullscreenButton, &rageButton })
+                                                                 &fullscreenButton, &rageButton, &artistButton })
             addAndMakeVisible (c);
 
         undoButton.setTooltip ("Undo (Ctrl+Z)");
@@ -92,6 +92,7 @@ namespace uhud::gui
         settingsButton.onClick   = [this] { if (onSettings) onSettings(); };
         fullscreenButton.onClick = [this] { if (onFullscreen) onFullscreen(); };
         rageButton.onClick       = [this] { if (onRage) onRage(); };
+        artistButton.onClick     = [this] { if (onArtist) onArtist(); };
 
         for (auto* b : { &abButton, &copyButton, &helpButton })
         {
@@ -146,6 +147,46 @@ namespace uhud::gui
         g.fillRect (Rectangle<float> ((float) redoButton.getRight() + 8.0f, 18.0f, 1.0f, r.getHeight() - 36.0f));
     }
 
+    juce::Path ArtistButton::micIcon (juce::Rectangle<float> r)
+    {
+        juce::Path p;
+        const float w = r.getWidth(), h = r.getHeight();
+        const float cx = r.getCentreX();
+        // capsule
+        p.addRoundedRectangle (cx - w * 0.2f, r.getY(), w * 0.4f, h * 0.58f, w * 0.2f);
+        // cradle
+        juce::Path cradle;
+        cradle.addCentredArc (cx, r.getY() + h * 0.36f, w * 0.34f, h * 0.3f, 0.0f,
+                              juce::MathConstants<float>::halfPi, juce::MathConstants<float>::halfPi * 3.0f, true);
+        juce::PathStrokeType (w * 0.09f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createStrokedPath (cradle, cradle);
+        p.addPath (cradle);
+        // stem + base
+        p.addRectangle (cx - w * 0.045f, r.getY() + h * 0.66f, w * 0.09f, h * 0.2f);
+        p.addRoundedRectangle (cx - w * 0.25f, r.getY() + h * 0.86f, w * 0.5f, h * 0.1f, h * 0.05f);
+        return p;
+    }
+
+    void ArtistButton::paintButton (juce::Graphics& g, bool over, bool down)
+    {
+        auto r = getLocalBounds().toFloat().reduced (1.0f, 4.0f);
+        const bool on = getToggleState();
+        juce::ColourGradient grad (juce::Colour (0xffff4fa3), r.getX(), r.getY(), Theme::purple, r.getRight(), r.getBottom(), false);
+        g.setGradientFill (grad);
+        g.setOpacity (down ? 0.75f : over || on ? 1.0f : 0.88f);
+        g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+        g.setOpacity (1.0f);
+        if (over || on)
+        {
+            g.setColour (juce::Colours::white.withAlpha (on ? 0.9f : 0.5f));
+            g.drawRoundedRectangle (r.reduced (0.5f), r.getHeight() * 0.5f, 1.2f);
+        }
+        auto icon = r.reduced (10.0f, 5.0f).removeFromLeft (r.getHeight() * 0.62f);
+        g.setColour (juce::Colours::white);
+        g.fillPath (micIcon (icon));
+        g.setFont (Theme::font (13.0f, true));
+        g.drawText ("ARTIST", r.withTrimmedLeft (icon.getRight() - r.getX() + 4.0f).withTrimmedRight (8.0f), juce::Justification::centredLeft);
+    }
+
     void TopBar::resized()
     {
         auto r = getLocalBounds().reduced (16, 10);
@@ -167,7 +208,9 @@ namespace uhud::gui
         settingsButton.setBounds (r.removeFromRight (34));
         r.removeFromRight (6);
         helpButton.setBounds (r.removeFromRight (56).reduced (0, 4));
-        r.removeFromRight (14);
+        r.removeFromRight (8);
+        artistButton.setBounds (r.removeFromRight (108));
+        r.removeFromRight (12);
 
         prevButton.setBounds (r.removeFromLeft (30));
         nextButton.setBounds (r.removeFromRight (30));

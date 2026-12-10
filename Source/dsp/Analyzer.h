@@ -90,6 +90,16 @@ namespace uhud
         double getDetectSeconds (Source s) const noexcept { return detectSamples[(size_t) s] / sampleRate; }
         std::vector<float> getDetectAverage (Source s) const;    // kDisplayPoints, dB
 
+        // How each 1/3-octave band's level moves over time while listening (for problems that come and go:
+        // sibilance, harsh flashes). meanDb/stdDb are statistics of the per-frame band level.
+        struct Temporal
+        {
+            std::vector<float> centreHz, meanDb, stdDb;
+            float binHz = 10.0f;
+            bool valid() const noexcept { return ! centreHz.empty() && meanDb.size() == centreHz.size(); }
+        };
+        Temporal getDetectTemporal (Source s) const;
+
         // Detected prominent peaks of the selected spectrum (for Spectrum Grab).
         struct Peak { float freq; float db; };
         std::vector<Peak> findPeaks (Source s, int maxPeaks) const;
@@ -123,6 +133,9 @@ namespace uhud
         std::array<std::vector<double>, NumSources> detectPower;
         std::array<int, NumSources> detectFrames {};
         std::array<double, NumSources> detectSamples {};
+        std::array<std::vector<double>, NumSources> detectBandSum, detectBandSq;
+        std::vector<float> detectBandHz;
+        float detectBinHz = 10.0f;
         bool detecting = false, detectFrameHasSignal = false;
         juce::uint32 frameCounter = 0;
         int rateHz = 30;

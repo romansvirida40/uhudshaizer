@@ -569,7 +569,9 @@ namespace uhud::gui
         juce::String gainText (const Detect::Suggestion& s)
         {
             if (s.kind == Detect::Kind::Rumble) return "Low Cut";
-            const float g = s.kind == Detect::Kind::Resonance ? s.band.dynRange : s.band.gain;
+            const bool dyn = s.kind == Detect::Kind::Resonance || s.kind == Detect::Kind::Dynamic;
+            const float g = dyn ? s.band.dynRange : s.band.gain;
+            if (s.kind == Detect::Kind::Dynamic) return juce::String (g, 1) + " dB dyn";
             return (g > 0.0f ? "+" : "") + juce::String (g, 1) + " dB";
         }
     }
@@ -618,11 +620,13 @@ namespace uhud::gui
         o.source = juce::jmax (0, sourceBox.getSelectedItemIndex());
         o.amount = (float) amount.getValue() / 100.0f;
         o.sampleRate = processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 44100.0;
+        o.temporal = temporal.valid() ? &temporal : nullptr;
         return o;
     }
 
     void DetectPanel::startListening()
     {
+        temporal = {};
         processor.analyzer.startDetect();
         listening = true;
         progress = 0.0;
@@ -668,7 +672,10 @@ namespace uhud::gui
             const double secs = processor.analyzer.getDetectSeconds (Analyzer::Pre);
             progress = juce::jlimit (0.0, 1.0, secs / kListenSeconds);
             if (secs >= kListenSeconds)
+            {
+                temporal = processor.analyzer.getDetectTemporal (Analyzer::Pre);
                 setInputSpectrum (processor.analyzer.getDetectAverage (Analyzer::Pre));
+            }
             else
             {
                 status = secs > 0.05 ? UTF8 ("\xd0\xa1\xd0\xbb\xd1\x83\xd1\x88\xd0\xb0\xd1\x8e... ") + juce::String (secs, 1) + " / " + juce::String (kListenSeconds, 0) + UTF8 (" \xd1\x81")
@@ -863,6 +870,111 @@ namespace uhud::gui
         applyAllButton.setEnabled (! suggestions.empty() && ! listening);
     }
 
+
+    // ============================================================================================
+    ArtistPanel::ArtistPanel (UhudshaizerAudioProcessor& p) : FloatingPanel ("ARTIST"), processor (p)
+    {
+        addAndMakeVisible (undoButton);
+        undoButton.setButtonText (UTF8 ("\xd0\x9e\xd1\x82\xd0\xbc\xd0\xb5\xd0\xbd\xd0\xb8\xd1\x82\xd1\x8c"));
+        undoButton.setColour (juce::TextButton::buttonColourId, Theme::purple.withAlpha (0.25f));
+        undoButton.onClick = [this]
+        {
+            processor.undoManager.undo();
+            applied = -1;
+            status = UTF8 ("\xd0\x92\xd0\xb5\xd1\x80\xd0\xbd\xd1\x83\xd0\xbb \xd0\xba\xd0\xb0\xd0\xba \xd0\xb1\xd1\x8b\xd0\xbb\xd0\xbe");
+            repaint();
+        };
+        status = UTF8 ("\xd0\x9f\xd1\x80\xd0\xb5\xd1\x81\xd0\xb5\xd1\x82\xd1\x8b \xd0\xb4\xd0\xbb\xd1\x8f \xd0\xb2\xd0\xbe\xd0\xba\xd0\xb0\xd0\xbb\xd0\xb0 \xd0\xb2 \xd1\x81\xd1\x82\xd0\xb8\xd0\xbb\xd0\xb5 \xd0\xb0\xd1\x80\xd1\x82\xd0\xb8\xd1\x81\xd1\x82\xd0\xbe\xd0\xb2. \xd0\xad\xd1\x82\xd0\xbe \xd0\xbe\xd1\x82\xd0\xbf\xd1\x80\xd0\xb0\xd0\xb2\xd0\xbd\xd0\xb0\xd1\x8f \xd1\x82\xd0\xbe\xd1\x87\xd0\xba\xd0\xb0: \xd0\xbf\xd0\xbe\xd0\xb4\xd1\x81\xd1\x82\xd1\x80\xd0\xbe\xd0\xb9 \xd0\xbf\xd0\xbe\xd0\xb4 \xd1\x81\xd0\xb2\xd0\xbe\xd0\xb9 \xd0\xb3\xd0\xbe\xd0\xbb\xd0\xbe\xd1\x81");
+    }
+
+    juce::Rectangle<int> ArtistPanel::cardBounds (int index) const
+    {
+        auto c = content().withTrimmedBottom (62);
+        const int cols = 2, rows = (int) (Artists::all().size() + 1) / 2;
+        const int gap = 8;
+        const int w = (c.getWidth() - gap) / cols, h = (c.getHeight() - gap * (rows - 1)) / juce::jmax (1, rows);
+        return { c.getX() + (index % cols) * (w + gap), c.getY() + (index / cols) * (h + gap), w, h };
+    }
+
+    void ArtistPanel::resized()
+    {
+        layoutClose();
+        auto c = content();
+        undoButton.setBounds (c.removeFromBottom (54).removeFromTop (26).removeFromRight (110));
+    }
+
+    void ArtistPanel::paint (juce::Graphics& g)
+    {
+        FloatingPanel::paint (g);
+        const auto& presets = Artists::all();
+        for (int i = 0; i < (int) presets.size(); ++i)
+        {
+            const auto& p = presets[(size_t) i];
+            const auto r = cardBounds (i).toFloat();
+            const bool hi = i == hover, on = i == applied;
+            g.setColour (on ? p.colour.withAlpha (0.22f) : Theme::panelHi.withAlpha (hi ? 0.95f : 0.6f));
+            g.fillRoundedRectangle (r, 8.0f);
+            g.setColour (p.colour.withAlpha (on ? 1.0f : hi ? 0.8f : 0.35f));
+            g.drawRoundedRectangle (r.reduced (0.5f), 8.0f, on ? 1.6f : 1.0f);
+            g.setColour (p.colour);
+            g.fillRoundedRectangle (r.withWidth (4.0f).reduced (0.0f, 8.0f).translated (6.0f, 0.0f), 2.0f);
+
+            auto t = r.reduced (18.0f, 7.0f);
+            g.setColour (Theme::text);
+            g.setFont (Theme::font (15.0f, true));
+            g.drawText (p.name, t.removeFromTop (19.0f), juce::Justification::centredLeft);
+            g.setColour (p.colour.withAlpha (0.9f));
+            g.setFont (Theme::font (11.0f));
+            g.drawText (p.tag + (p.rage ? juce::String (" + rage") : juce::String()), t.removeFromTop (15.0f), juce::Justification::centredLeft);
+            g.setColour (Theme::textDim);
+            g.setFont (Theme::font (11.5f));
+            g.drawFittedText (p.description, t.toNearestInt(), juce::Justification::topLeft, 2, 0.9f);
+        }
+
+        g.setColour (Theme::purpleHi);
+        g.setFont (Theme::font (12.0f));
+        auto bottom = content().removeFromBottom (54).removeFromTop (26);
+        bottom.removeFromRight (120);
+        g.drawFittedText (status, bottom, juce::Justification::centredLeft, 2, 0.85f);
+    }
+
+    void ArtistPanel::mouseMove (const juce::MouseEvent& e)
+    {
+        int h = -1;
+        for (int i = 0; i < (int) Artists::all().size(); ++i)
+            if (cardBounds (i).contains (e.getPosition())) h = i;
+        if (h != hover)
+        {
+            hover = h;
+            setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            repaint();
+        }
+    }
+
+    void ArtistPanel::mouseExit (const juce::MouseEvent&) { hover = -1; repaint(); }
+
+    void ArtistPanel::mouseDown (const juce::MouseEvent& e)
+    {
+        for (int i = 0; i < (int) Artists::all().size(); ++i)
+            if (cardBounds (i).contains (e.getPosition()))
+            {
+                applyPreset (i);
+                return;
+            }
+        FloatingPanel::mouseDown (e);       // title bar drag
+    }
+
+    void ArtistPanel::applyPreset (int index)
+    {
+        const auto& presets = Artists::all();
+        if (! juce::isPositiveAndBelow (index, (int) presets.size())) return;
+        Artists::apply (processor, presets[(size_t) index]);
+        applied = index;
+        status = UTF8 ("\xd0\x9f\xd1\x80\xd0\xb8\xd0\xbc\xd0\xb5\xd0\xbd\xd0\xb5\xd0\xbd\xd0\xbe: ") + presets[(size_t) index].name
+                 + (presets[(size_t) index].rage ? UTF8 (" (\xd0\xb2\xd0\xba\xd0\xbb\xd1\x8e\xd1\x87\xd1\x91\xd0\xbd Rage \xd0\xb4\xd0\xbb\xd1\x8f \xd0\xb4\xd1\x80\xd0\xb0\xd0\xb9\xd0\xb2\xd0\xb0)") : juce::String());
+        repaint();
+    }
+
     // ============================================================================================
     HelpOverlay::HelpOverlay() { setAlwaysOnTop (true); }
 
@@ -889,7 +1001,7 @@ namespace uhud::gui
             "\xe2\x80\xa2 Grab \xe2\x80\x94 \xd1\x85\xd0\xb2\xd0\xb0\xd1\x82\xd0\xb0\xd0\xb9 \xd0\xbf\xd0\xb8\xd0\xba \xd1\x81\xd0\xbf\xd0\xb5\xd0\xba\xd1\x82\xd1\x80\xd0\xb0 \xd0\xb8 \xd1\x82\xd1\x8f\xd0\xbd\xd0\xb8\n"
             "\xe2\x80\xa2 Match \xe2\x80\x94 EQ Match \xd0\xbf\xd0\xbe \xd1\x84\xd0\xb0\xd0\xb9\xd0\xbb\xd1\x83 \xd0\xb8\xd0\xbb\xd0\xb8 \xd0\xb4\xd1\x80\xd1\x83\xd0\xb3\xd0\xbe\xd0\xbc\xd1\x83 \xd1\x8d\xd0\xba\xd0\xb7\xd0\xb5\xd0\xbc\xd0\xbf\xd0\xbb\xd1\x8f\xd1\x80\xd1\x83\n"
             "\xe2\x80\xa2 Instances \xe2\x80\x94 \xd1\x81\xd0\xbf\xd0\xb5\xd0\xba\xd1\x82\xd1\x80\xd1\x8b \xd0\xb4\xd1\x80\xd1\x83\xd0\xb3\xd0\xb8\xd1\x85 \xd1\x8d\xd0\xba\xd0\xb7\xd0\xb5\xd0\xbc\xd0\xbf\xd0\xbb\xd1\x8f\xd1\x80\xd0\xbe\xd0\xb2, Collision detection\n"
-            "\xe2\x80\xa2 Detect \xe2\x80\x94 \xd1\x81\xd0\xbb\xd1\x83\xd1\x88\xd0\xb0\xd0\xb5\xd1\x82\x20\x35\x20\xd1\x81\x20\xd0\xb7\xd0\xb2\xd1\x83\xd0\xba\xd0\xb0\x2c\x20\xd0\xbd\xd0\xb0\xd1\x85\xd0\xbe\xd0\xb4\xd0\xb8\xd1\x82\x20\xd0\xbc\xd1\x83\xd1\x82\xd1\x8c\x2c\x20\xd1\x80\xd0\xb5\xd0\xb7\xd0\xba\xd0\xbe\xd1\x81\xd1\x82\xd1\x8c\x2c\x20\xd0\xbd\xd0\xb5\xd1\x85\xd0\xb2\xd0\xb0\xd1\x82\xd0\xba\xd1\x83\x20\xd0\xb1\xd0\xb0\xd1\x81\xd0\xb0\x20\xd0\xb8\xd0\xbb\xd0\xb8\x20\xd0\xb2\xd0\xbe\xd0\xb7\xd0\xb4\xd1\x83\xd1\x85\xd0\xb0\x20\xd0\xb8\x20\xd0\xbf\xd1\x80\xd0\xb5\xd0\xb4\xd0\xbb\xd0\xb0\xd0\xb3\xd0\xb0\xd0\xb5\xd1\x82\x20\xd0\xbf\xd0\xbe\xd0\xbb\xd0\xbe\xd1\x81\xd1\x8b\x20\x28\xd0\xba\xd0\xbb\xd0\xb8\xd0\xba\x20\xd0\xbf\xd0\xbe\x20\xd0\xbc\xd0\xb5\xd1\x82\xd0\xba\xd0\xb5\x20\xd0\xbd\xd0\xb0\x20\xd0\xb3\xd1\x80\xd0\xb0\xd1\x84\xd0\xb8\xd0\xba\xd0\xb5\x20\xe2\x80\x94\x20\xd0\xbf\xd1\x80\xd0\xb8\xd0\xbc\xd0\xb5\xd0\xbd\xd0\xb8\xd1\x82\xd1\x8c\x29");
+            "\xe2\x80\xa2 Detect \xe2\x80\x94 \xd1\x81\xd0\xbb\xd1\x83\xd1\x88\xd0\xb0\xd0\xb5\xd1\x82\x20\x35\x20\xd1\x81\x20\xd0\xb7\xd0\xb2\xd1\x83\xd0\xba\xd0\xb0\x2c\x20\xd0\xbd\xd0\xb0\xd1\x85\xd0\xbe\xd0\xb4\xd0\xb8\xd1\x82\x20\xd0\xbc\xd1\x83\xd1\x82\xd1\x8c\x2c\x20\xd1\x80\xd0\xb5\xd0\xb7\xd0\xba\xd0\xbe\xd1\x81\xd1\x82\xd1\x8c\x2c\x20\xd0\xbd\xd0\xb5\xd1\x85\xd0\xb2\xd0\xb0\xd1\x82\xd0\xba\xd1\x83\x20\xd0\xb1\xd0\xb0\xd1\x81\xd0\xb0\x20\xd0\xb8\xd0\xbb\xd0\xb8\x20\xd0\xb2\xd0\xbe\xd0\xb7\xd0\xb4\xd1\x83\xd1\x85\xd0\xb0\x20\xd0\xb8\x20\xd0\xbf\xd1\x80\xd0\xb5\xd0\xb4\xd0\xbb\xd0\xb0\xd0\xb3\xd0\xb0\xd0\xb5\xd1\x82\x20\xd0\xbf\xd0\xbe\xd0\xbb\xd0\xbe\xd1\x81\xd1\x8b\x20\x28\xd0\xba\xd0\xbb\xd0\xb8\xd0\xba\x20\xd0\xbf\xd0\xbe\x20\xd0\xbc\xd0\xb5\xd1\x82\xd0\xba\xd0\xb5\x20\xd0\xbd\xd0\xb0\x20\xd0\xb3\xd1\x80\xd0\xb0\xd1\x84\xd0\xb8\xd0\xba\xd0\xb5\x20\xe2\x80\x94\x20\xd0\xbf\xd1\x80\xd0\xb8\xd0\xbc\xd0\xb5\xd0\xbd\xd0\xb8\xd1\x82\xd1\x8c\x29\n\xe2\x80\xa2 ARTIST \xe2\x80\x94 \xd0\xbf\xd1\x80\xd0\xb5\xd1\x81\xd0\xb5\xd1\x82\xd1\x8b \xd0\xb2\xd0\xbe\xd0\xba\xd0\xb0\xd0\xbb\xd0\xb0 \xd0\xb2 \xd1\x81\xd1\x82\xd0\xb8\xd0\xbb\xd0\xb5 Nettspend, Lildrughill, Fendiglock, Protect, Pradabagshawty \xd0\xb8 \xd0\xb4\xd1\x80.\n\xe2\x80\xa2 \xd0\x9f\xd0\xb0\xd0\xbd\xd0\xb5\xd0\xbb\xd1\x8c \xd1\x83 \xd1\x82\xd0\xbe\xd1\x87\xd0\xba\xd0\xb8: \xd1\x82\xd1\x8f\xd0\xbd\xd0\xb8 \xd0\xb7\xd0\xbd\xd0\xb0\xd1\x87\xd0\xb5\xd0\xbd\xd0\xb8\xd1\x8f Hz / dB / Q \xd0\xbc\xd1\x8b\xd1\x88\xd1\x8c\xd1\x8e, \xd0\xba\xd0\xbe\xd0\xbb\xd0\xb5\xd1\x81\xd0\xbe, \xd0\xb4\xd0\xb2\xd0\xbe\xd0\xb9\xd0\xbd\xd0\xbe\xd0\xb9 \xd0\xba\xd0\xbb\xd0\xb8\xd0\xba \xe2\x80\x94 \xd0\xb2\xd0\xb2\xd0\xbe\xd0\xb4; \xd0\xba\xd0\xbd\xd0\xbe\xd0\xbf\xd0\xba\xd0\xb0 \xd1\x84\xd0\xbe\xd1\x80\xd0\xbc\xd1\x8b \xd0\xbe\xd1\x82\xd0\xba\xd1\x80\xd1\x8b\xd0\xb2\xd0\xb0\xd0\xb5\xd1\x82 \xd0\xb2\xd1\x81\xd0\xb5 \xd1\x84\xd0\xbe\xd1\x80\xd0\xbc\xd1\x8b \xd1\x84\xd0\xb8\xd0\xbb\xd1\x8c\xd1\x82\xd1\x80\xd0\xbe\xd0\xb2");
 
         const juce::String right = UTF8 (
             "\xd0\x9e\xd0\x91\xd0\xa0\xd0\x90\xd0\x91\xd0\x9e\xd0\xa2\xd0\x9a\xd0\x90\n"

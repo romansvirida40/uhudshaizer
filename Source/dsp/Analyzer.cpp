@@ -75,6 +75,11 @@ namespace uhud
 
     void Analyzer::startDetect()
     {
+        if (detectBandHz.empty())
+            for (float f = 50.0f; f < 17000.0f; f *= std::exp2 (1.0f / 3.0f))
+                detectBandHz.push_back (f);
+        for (auto& a : detectBandSum) a.assign (detectBandHz.size(), 0.0);
+        for (auto& a : detectBandSq)  a.assign (detectBandHz.size(), 0.0);
         for (auto& a : detectPower) std::fill (a.begin(), a.end(), 0.0);
         detectFrames.fill (0);
         detectSamples.fill (0.0);
@@ -89,6 +94,23 @@ namespace uhud
         for (int i = 0; i < kDisplayPoints; ++i)
             out[(size_t) i] = (float) (10.0 * std::log10 (juce::jmax (1.0e-14, detectPower[(size_t) s][(size_t) i] / frames)));
         return out;
+    }
+
+    Analyzer::Temporal Analyzer::getDetectTemporal (Source s) const
+    {
+        Temporal t;
+        const int frames = detectFrames[(size_t) s];
+        if (frames < 4 || detectBandSum[(size_t) s].size() != detectBandHz.size()) return t;
+        t.binHz = detectBinHz;
+        for (size_t k = 0; k < detectBandHz.size(); ++k)
+        {
+            const double m = detectBandSum[(size_t) s][k] / frames;
+            const double v = juce::jmax (0.0, detectBandSq[(size_t) s][k] / frames - m * m);
+            t.centreHz.push_back (detectBandHz[k]);
+            t.meanDb.push_back ((float) m);
+            t.stdDb.push_back ((float) std::sqrt (v));
+        }
+        return t;
     }
 
     std::vector<Analyzer::Peak> Analyzer::findPeaks (Source s, int maxPeaks) const
@@ -133,6 +155,26 @@ namespace uhud
 
         static constexpr float speeds[] { 0.04f, 0.1f, 0.25f, 0.5f, 0.85f };
         const bool detectThisFrame = detecting && detectFrameHasSignal;
+
+        if (detectThisFrame && detectBandSum[(size_t) s].size() == detectBandHz.size())
+        {
+            // per-frame level of each 1/3-octave band (many bins each, so the estimate is steady)
+            detectBinHz = binHz;
+            for (size_t k = 0; k < detectBandHz.size(); ++k)
+            {
+                const int b0 = juce::jmax (1, (int) std::floor (detectBandHz[k] * 0.8909f / binHz));
+                const int b1 = juce::jmin (numBins, (int) std::ceil (detectBandHz[k] * 1.1225f / binHz));
+                double e = 0.0;
+                for (int b = b0; b <= b1; ++b)
+                {
+                    const double m = fftData[(size_t) b] * norm;
+                    e += m * m;
+                }
+                const double db = 10.0 * std::log10 (e / juce::jmax (1, b1 - b0 + 1) + 1.0e-14);
+                detectBandSum[(size_t) s][k] += db;
+                detectBandSq[(size_t) s][k] += db * db;
+            }
+        }
         const float attack = speeds[juce::jlimit (0, 4, settings.speed)];
 
         for (int i = 0; i < kDisplayPoints; ++i)

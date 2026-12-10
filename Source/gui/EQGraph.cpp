@@ -169,11 +169,22 @@ namespace uhud::gui
 
         floating->setBand (selectedBand);
         floating->setGroupSize (countSelected());
+
+        // While the mouse is on the panel (turning a knob, typing, wheel) it must not follow the node:
+        // otherwise the knob slides away under the cursor, the drag distance changes and the value runs off
+        // together with the point. It catches up with the node once the mouse leaves the panel.
+        if (floating->isVisible() && floating->getBand() == selectedBand
+            && (floating->isMouseOverOrDragging (true) || floating->isMouseButtonDown (true)
+                || floating->hasKeyboardFocus (true)))
+            return;
+
         const auto node = nodePosition (bands[(size_t) selectedBand]);
-        const int w = FloatingBandPanel::kWidth, h = FloatingBandPanel::kHeight;
-        float x = node.x - w * 0.5f;
+        const int w = floating->idealWidth(), h = floating->idealHeight();
+        float x = node.x - FloatingBandPanel::kMainWidth * 0.5f;
         float y = node.y + 22.0f;
-        if (y + h > plot.getBottom()) y = node.y - 22.0f - h;
+        const bool above = y + h > plot.getBottom();
+        if (above) y = node.y - 22.0f - h;
+        floating->setGrowUp (above);
         x = juce::jlimit (plot.getX() + 4.0f, plot.getRight() - w - 4.0f, x);
         y = juce::jlimit (plot.getY() + 34.0f, plot.getBottom() - h - 2.0f, y);
         floating->setBounds (juce::roundToInt (x), juce::roundToInt (y), w, h);
@@ -1618,7 +1629,7 @@ namespace uhud::gui
         {
             sb[i] = detect[i].band;
             sb[i].dynamic = false;           // the preview shows the static part; resonance cuts drawn at full depth
-            if (detect[i].kind == Detect::Kind::Resonance) sb[i].gain = detect[i].band.dynRange;
+            if (detect[i].kind == Detect::Kind::Resonance || detect[i].kind == Detect::Kind::Dynamic) sb[i].gain = detect[i].band.dynRange;
         }
         detectCalc.build (sb, processor.getSampleRate() > 0.0 ? processor.getSampleRate() : 44100.0, false);
         if (detect.empty()) detectHover = -1;

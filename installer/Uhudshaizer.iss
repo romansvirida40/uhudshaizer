@@ -8,7 +8,7 @@
 [Setup]
 AppId={{6E1C2B57-91D4-4C61-9B7B-5A1C7D0E2F11}
 AppName=Uhudshaizer Pro
-AppVersion=1.3.0
+AppVersion=1.4.0
 AppPublisher=Uhudshaizer Audio
 DefaultDirName={commoncf64}\VST3
 DisableDirPage=yes

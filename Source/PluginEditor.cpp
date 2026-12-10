@@ -20,7 +20,7 @@ void UhudshaizerAudioProcessorEditor::MainView::paint (juce::Graphics& g)
 UhudshaizerAudioProcessorEditor::UhudshaizerAudioProcessorEditor (UhudshaizerAudioProcessor& p)
     : AudioProcessorEditor (&p), processor (p),
       graph (p, rageRenderer), bandPanel (p), bottomBar (p), rageBar (p.apvts),
-      matchPanel (p), instancePanel (p), assistPanel (p), detectPanel (p)
+      matchPanel (p), instancePanel (p), assistPanel (p), detectPanel (p), artistPanel (p)
 {
     setLookAndFeel (&lnf);
 
@@ -32,6 +32,7 @@ UhudshaizerAudioProcessorEditor::UhudshaizerAudioProcessorEditor (UhudshaizerAud
     main.addChildComponent (instancePanel);
     main.addChildComponent (assistPanel);
     main.addChildComponent (detectPanel);
+    main.addChildComponent (artistPanel);
     main.addChildComponent (help);
     main.addAndMakeVisible (glitch);
 
@@ -46,6 +47,8 @@ UhudshaizerAudioProcessorEditor::UhudshaizerAudioProcessorEditor (UhudshaizerAud
     assistPanel.onResonancesChanged = [this] (std::vector<Analyzer::Peak> r) { graph.setResonances (std::move (r)); };
     assistPanel.onClose = [this] { showPanel (nullptr); };
     graph.onToggleDetectPanel = [this] { showPanel (&detectPanel); };
+    topBar.onArtist = [this] { showPanel (&artistPanel); };
+    artistPanel.onClose = [this] { showPanel (nullptr); };
     detectPanel.onClose = [this] { showPanel (nullptr); };
     detectPanel.onSuggestionsChanged = [this] (const std::vector<Detect::Suggestion>& list, int hi) { graph.setDetectSuggestions (list, hi); };
     graph.onDetectApply = [this] (int i) { detectPanel.applySuggestion (i); };
@@ -85,8 +88,22 @@ UhudshaizerAudioProcessorEditor::UhudshaizerAudioProcessorEditor (UhudshaizerAud
     if (auto* c = getConstrainer())
         c->setFixedAspectRatio ((double) kBaseWidth / (double) kBaseHeight);
 
-    const float scale = (float) processor.uiSettings.getProperty ("scale", 1.0);
+    // Opens big: about two thirds of the screen width (but never taller than ~85 % of it), unless the user
+    // resized it before ("windowScale" is saved on resize; the old "scale" key from 1.2 is ignored on purpose).
+    float scale = (float) processor.uiSettings.getProperty ("windowScale", 0.0);
+    if (scale <= 0.0f)
+    {
+        scale = 1.0f;
+        if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+        {
+            const auto area = display->userArea;
+            scale = juce::jmin ((float) area.getWidth() * (2.0f / 3.0f) / (float) kBaseWidth,
+                                (float) area.getHeight() * 0.85f / (float) kBaseHeight);
+        }
+        scale = juce::jlimit (0.6f, 2.5f, scale);
+    }
     setSize (juce::roundToInt (kBaseWidth * scale), juce::roundToInt (kBaseHeight * scale));
+    sizeInitialised = true;
 
     setWantsKeyboardFocus (true);
     syncFromProcessor();
@@ -117,7 +134,7 @@ void UhudshaizerAudioProcessorEditor::resized()
     main.setTransform (juce::AffineTransform::scale (scale).translated ((float) shake.x, (float) shake.y));
     layoutMain();
     if (! fullscreen)
-        processor.uiSettings.setProperty ("scale", scale, nullptr);
+        if (sizeInitialised) processor.uiSettings.setProperty ("windowScale", scale, nullptr);
 }
 
 void UhudshaizerAudioProcessorEditor::layoutMain()
@@ -131,6 +148,7 @@ void UhudshaizerAudioProcessorEditor::layoutMain()
     instancePanel.setBounds (kBaseWidth - 470, 112, 400, 400);
     assistPanel.setBounds (kBaseWidth - 410, 112, 340, 380);
     detectPanel.setBounds (kBaseWidth - 470, 104, 400, 340);
+    artistPanel.setBounds (kBaseWidth / 2 - 300, 90, 600, 420);
     help.setBounds (0, 64, kBaseWidth, 672);
     glitch.setBounds (main.getLocalBounds());
 }
@@ -162,7 +180,7 @@ void UhudshaizerAudioProcessorEditor::showPanel (juce::Component* panel)
 {
     // one side panel at a time; clicking the same button again closes it
     const bool wasVisible = panel != nullptr && panel->isVisible();
-    for (juce::Component* p : { (juce::Component*) &matchPanel, (juce::Component*) &instancePanel, (juce::Component*) &assistPanel, (juce::Component*) &detectPanel })
+    for (juce::Component* p : { (juce::Component*) &matchPanel, (juce::Component*) &instancePanel, (juce::Component*) &assistPanel, (juce::Component*) &detectPanel, (juce::Component*) &artistPanel })
         p->setVisible (false);
     if (panel != nullptr && ! wasVisible)
     {
@@ -172,6 +190,7 @@ void UhudshaizerAudioProcessorEditor::showPanel (juce::Component* panel)
     }
     graph.setShowMatch (matchPanel.isVisible());
     graph.setPanelButtonStates (matchPanel.isVisible(), assistPanel.isVisible(), instancePanel.isVisible(), detectPanel.isVisible());
+    topBar.setArtistOpen (artistPanel.isVisible());
 }
 
 void UhudshaizerAudioProcessorEditor::syncLastBandValues()
@@ -232,7 +251,7 @@ void UhudshaizerAudioProcessorEditor::parameterChanged (const juce::String& id, 
 
 void UhudshaizerAudioProcessorEditor::showAbout()
 {
-    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Uhudshaizer Pro 1.3",
+    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "Uhudshaizer Pro 1.4",
         UTF8 ("\xd0\x9f\xd0\xb0\xd1\x80\xd0\xb0\xd0\xbc\xd0\xb5\xd1\x82\xd1\x80\xd0\xb8\xd1\x87\xd0\xb5\xd1\x81\xd0\xba\xd0\xb8\xd0\xb9 \xd0\xb8 \xd0\xb4\xd0\xb8\xd0\xbd\xd0\xb0\xd0\xbc\xd0\xb8\xd1\x87\xd0\xb5\xd1\x81\xd0\xba\xd0\xb8\xd0\xb9 EQ") + "\n24 bands, Zero / Natural / Linear Phase, Spectral Dynamics, Assist, Rage Mode.\n\n"
         "VST3 / AU, built with JUCE " + juce::String (JUCE_MAJOR_VERSION) + "." + juce::String (JUCE_MINOR_VERSION) + ".", "OK", this);
 }
@@ -415,7 +434,7 @@ void UhudshaizerAudioProcessorEditor::showSettingsMenu()
     const bool collision = processor.uiSettings.getProperty ("collision", false);
     display.addItem ("Collision detection", true, collision, [this, collision] { processor.uiSettings.setProperty ("collision", ! collision, nullptr); });
 
-    m.addSectionHeader ("Uhudshaizer Pro 1.3");
+    m.addSectionHeader ("Uhudshaizer Pro 1.4");
     PopupMenu bell;
     const int shape = (int) processor.apvts.getRawParameterValue (ID::bellShape)->load();
     for (int i = 0; i < 2; ++i)

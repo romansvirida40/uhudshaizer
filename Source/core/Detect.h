@@ -8,7 +8,8 @@ namespace uhud::Detect
     // DETECT: listens to the input for a few seconds, compares the long-term spectrum (with the current
     // EQ applied) against a target tonal balance for the chosen kind of sound, and proposes bands that
     // remove what sticks out and add what is missing.
-    enum class Kind { Excess, Deficit, Rumble, Resonance };
+    // Dynamic: a problem that comes and goes (sibilance, harsh flashes) -> a dynamic cut, not a static one.
+    enum class Kind { Excess, Deficit, Rumble, Resonance, Dynamic };
 
     struct Suggestion
     {
@@ -32,7 +33,14 @@ namespace uhud::Detect
         float thresholdDb = 3.0f;       // broad deviations below this are ignored
         double sampleRate = 44100.0;
         int maxSuggestions = 6;
+        const Analyzer::Temporal* temporal = nullptr;   // band level statistics over time (optional)
     };
+
+    // Tolerance corridor (dB) of a target at a frequency: commercial references vary more at the
+    // extremes than in the mids, so deviations there must be bigger before they count.
+    float toleranceDb (float hz);
+    // Equivalent Rectangular Bandwidth rate (Glasberg & Moore 1990), the frequency scale of hearing.
+    float erbRate (float hz);
 
     // Target balance at the analyzer display points (dB, power density, relative).
     std::vector<float> targetCurve (int source);

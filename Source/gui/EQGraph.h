@@ -50,6 +50,7 @@ namespace uhud::gui
         void setDetectSuggestions (std::vector<Detect::Suggestion> list, int highlighted);
         int getDetectPillAt (juce::Point<float> p) const;
         juce::Rectangle<float> getDetectPill (int index) const { return juce::isPositiveAndBelow (index, (int) detectPills.size()) ? detectPills[(size_t) index] : juce::Rectangle<float>(); }
+        FloatingBandPanel* getFloatingPanel() noexcept { return floating.get(); }
         void setOnUserTyped (std::function<void()> f) { if (floating != nullptr) floating->onUserTyped = std::move (f); }
 
         void setTool (Tool t);

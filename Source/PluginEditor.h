@@ -17,6 +17,8 @@ public:
     static constexpr int kBaseWidth = 1280, kBaseHeight = 780;
     uhud::gui::AssistPanel& getAssistPanel() noexcept { return assistPanel; }
     uhud::gui::DetectPanel& getDetectPanel() noexcept { return detectPanel; }
+    uhud::gui::ArtistPanel& getArtistPanel() noexcept { return artistPanel; }
+    uhud::gui::TopBar& getTopBar() noexcept { return topBar; }
     uhud::gui::EQGraph& getGraph() noexcept { return graph; }
 
     explicit UhudshaizerAudioProcessorEditor (UhudshaizerAudioProcessor&);
@@ -81,13 +83,14 @@ private:
     uhud::gui::InstancePanel instancePanel;
     uhud::gui::AssistPanel assistPanel;
     uhud::gui::DetectPanel detectPanel;
+    uhud::gui::ArtistPanel artistPanel;
     uhud::gui::HelpOverlay help;
     GlitchOverlay glitch { rageRenderer };
 
     double lastFrameTime = 0.0;
     bool fullscreen = false;
     juce::Rectangle<int> sizeBeforeFullscreen;
-    bool lastRage = false, glitchWasActive = false;
+    bool lastRage = false, glitchWasActive = false, sizeInitialised = false;
     float lastCrack = 0.0f;
     int lastLevel = -1;
     juce::Point<int> shake;
