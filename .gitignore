@@ -1,0 +1,8 @@
+build/
+cmake-build-*/
+test_out/
+JUCE/
+.vs/
+.idea/
+*.user
+.DS_Store
