@@ -1,0 +1,12 @@
+Bypass-ish (no bands): 1.48 %
+8 bands Zero Latency: 2.60 %
+8 bands + 4 dynamic: 2.65 %
+8 bands + 2 spectral: 4.24 %
+8 bands Natural Phase: 4.16 %
+8 bands Linear Phase: 2.40 %
+24 bands Zero Latency: 4.21 %
+Rage 100 % + Tube: 4.74 %
+GUI frame: 9.08 ms, Rage: 19.26 ms
+Graph frame (median): 10.66 ms
+Rage graph frame (median): 13.42 ms
+Window open, playing: 24.9 %; idle: 5.0 %; Rage playing: 41.8 %
