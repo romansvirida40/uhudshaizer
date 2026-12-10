@@ -405,9 +405,11 @@ namespace uhud::gui
             for (int i = 0; i < kShapes; ++i)
                 if (shapeCell (i).contains (pos)) h = i;
         juce::String item;
-        for (auto [r, name] : { std::pair<juce::Rectangle<int>, const char*> { powerRect(), "power" }, { soloRect(), "solo" },
-                                { closeRect(), "close" }, { shapeRect(), "shape" }, { dynRect(), "dyn" }, { moreRect(), "more" } })
-            if (r.contains (pos)) item = name;
+        struct Hit { juce::Rectangle<int> r; const char* name; };
+        const Hit hits[] { { powerRect(), "power" }, { soloRect(), "solo" }, { closeRect(), "close" },
+                           { shapeRect(), "shape" }, { dynRect(), "dyn" }, { moreRect(), "more" } };
+        for (const auto& hit : hits)
+            if (hit.r.contains (pos)) item = hit.name;
         if (h != hoverShape || item != hoverItem)
         {
             hoverShape = h;
